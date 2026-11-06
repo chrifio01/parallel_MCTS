@@ -7,7 +7,7 @@
  *
  * Compile with:
  *
- *      gcc -std=c99 -Wall -Wpedantic mcts-serial.c -o mcts-serial -lm
+ *      gcc -std=c99 -Wall -Wpedantic -O2 mcts-serial.c -o mcts-serial -lm
  *
  * Run with:
  *

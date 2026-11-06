@@ -20,15 +20,17 @@
  *
  * Compile with:
  *
- *      gcc -std=c99 -Wall -Wpedantic -fopenmp omp-mcts.c -o omp-mcts -lm
+ *      gcc -std=c99 -Wall -Wpedantic -O2 -fopenmp omp-mcts.c -o omp-mcts -lm
  *
  * Run with (the number of threads is set by OMP_NUM_THREADS):
  *
  *      OMP_NUM_THREADS=T ./omp-mcts K M ROLLOUTS
+ *      OMP_NUM_THREADS=T ./omp-mcts serve K M MS       (engine for bench_match.py)
  *
  *      K         leaves selected per iteration
  *      M         rollouts per iteration (M/K per leaf)
  *      ROLLOUTS  rollouts per search (same work for every run)
+ *      MS        milliseconds per move
  *
  * Example:
  *
@@ -62,6 +64,7 @@
 #include <stdbool.h>
 #include <math.h>
 #include <assert.h>
+#include <limits.h>
 #include <omp.h>
 
 // ----- CONFIGURATION -----
@@ -372,8 +375,9 @@ void freeNode(Node* node) {
 
 // ---------- MAIN MCTS LOOP ----------
 // Run iterations of (selection -> expansion -> simulation -> backpropagation)
-// until `budget` rollouts are done, and return the move with the highest visit count.
-int getBestMove(GameState state, const Engine* e, long budget) {
+// until `budget` rollouts are done or the time `deadline` is reached, and return
+// the move with the highest visit count.
+int getBestMove(GameState state, const Engine* e, long budget, double deadline) {
     Node* root = createNode(state, NULL, -1);
 
     const int n_leaves = e->n_leaves;
@@ -414,7 +418,7 @@ int getBestMove(GameState state, const Engine* e, long budget) {
        number in the low ones: a different starting point for each
        thread, and the mixing function of SplitMix64 makes the sequences
        of nearby states unrelated. */
-#pragma omp parallel default(none) shared(root, leaves, score, xWins, oWins, n_leaves, per_leaf, total, vl, rollouts, stop, tsim, budget, base_seed, time_selection, time_simulation, time_backprop, total_iterations)
+#pragma omp parallel default(none) shared(root, leaves, score, xWins, oWins, n_leaves, per_leaf, total, vl, rollouts, stop, tsim, budget, deadline, base_seed, time_selection, time_simulation, time_backprop, total_iterations)
     {
         rng_t rng = { ((uint64_t)base_seed << 32) | (uint64_t)omp_get_thread_num() };
 
@@ -464,7 +468,7 @@ int getBestMove(GameState state, const Engine* e, long budget) {
                 time_backprop += t3 - t2;
                 total_iterations++;
                 rollouts += total;
-                stop = (rollouts >= budget);
+                stop = (rollouts >= budget || t3 >= deadline);
             }
             // implicit barrier
 
@@ -535,7 +539,7 @@ void benchmark(const Engine* e, long budget) {
     for (int p = 1; p < N_POSITIONS; p++)
         positions[p] = randomPosition(4 + 2 * p);
 
-    getBestMove(positions[0], e, budget);               // warm-up
+    getBestMove(positions[0], e, budget, INFINITY);     // warm-up
     time_selection = time_simulation = time_backprop = 0.0;
     total_rollouts = total_iterations = 0;
 
@@ -543,7 +547,7 @@ void benchmark(const Engine* e, long budget) {
     const double tstart = hpc_gettime();
     for (int p = 0; p < N_POSITIONS; p++) {
         const double t0 = hpc_gettime();
-        const int move = getBestMove(positions[p], e, budget);
+        const int move = getBestMove(positions[p], e, budget, INFINITY);
         printf("Search %d, move = %d, time = %.3f\n", p, move + 1, hpc_gettime() - t0);
     }
     const double elapsed = hpc_gettime() - tstart;
@@ -558,23 +562,56 @@ void benchmark(const Engine* e, long budget) {
 }
 
 // ==========================================================
+//                    PLAY MODE (for bench_match.py)
+// ==========================================================
+
+/* Answer one position per line of stdin (the columns played so far,
+   0-based and separated by spaces; an empty line is the empty board)
+   with "move rollouts seconds". The first line printed is the board
+   size. A search lasts `seconds`, checked at the end of every iteration. */
+void serve(const Engine* e, double seconds) {
+    char line[1024];
+
+    printf("%dx%d\n", ROWS, COLS);
+    fflush(stdout);
+    while (fgets(line, sizeof(line), stdin)) {
+        GameState state = createInitialState();
+        for (char* tok = strtok(line, " \n"); tok; tok = strtok(NULL, " \n"))
+            applyMove(&state, atoi(tok));
+        const long done = total_rollouts;
+        const double t0 = hpc_gettime();
+        const int move = getBestMove(state, e, LONG_MAX, t0 + seconds);
+        printf("%d %ld %.3f\n", move, total_rollouts - done, hpc_gettime() - t0);
+        fflush(stdout);
+    }
+}
+
+// ==========================================================
 //                           MAIN
 // ==========================================================
 int main(int argc, char* argv[]) {
-    if (argc != 4) {
-        fprintf(stderr, "Usage: %s K M ROLLOUTS\n", argv[0]);
+    const bool play = (argc == 5 && !strcmp(argv[1], "serve"));
+    if (argc != 4 && !play) {
+        fprintf(stderr, "Usage: %s K M ROLLOUTS\n"
+                        "       %s serve K M MS\n", argv[0], argv[0]);
         return EXIT_FAILURE;
     }
+    char** args = argv + play;
 
     srand(SEED); /* Deterministic initialization of the PRNG. */
 
     Engine e;
-    e.n_leaves = atoi(argv[1]);
-    e.n_rollouts = atoi(argv[2]);
-    const long budget = atol(argv[3]);
+    e.n_leaves = atoi(args[1]);
+    e.n_rollouts = atoi(args[2]);
+    const long budget = atol(args[3]);        // or milliseconds per move
     if (e.n_leaves < 1 || e.n_rollouts < e.n_leaves || budget < 1) {
-        fprintf(stderr, "FATAL: need K >= 1, M >= K and ROLLOUTS >= 1\n");
+        fprintf(stderr, "FATAL: need K >= 1, M >= K and ROLLOUTS (or MS) >= 1\n");
         return EXIT_FAILURE;
+    }
+
+    if (play) {
+        serve(&e, budget / 1000.0);
+        return EXIT_SUCCESS;
     }
 
     printf("\nBoard............ %dx%d\n", ROWS, COLS);
