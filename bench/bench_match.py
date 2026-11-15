@@ -64,7 +64,10 @@ class Engine:
     def ask(self, moves):
         self.proc.stdin.write(" ".join(map(str, moves)) + "\n")
         self.proc.stdin.flush()
-        move, rollouts, seconds = self.proc.stdout.readline().split()
+        reply = self.proc.stdout.readline().split()
+        if len(reply) != 3:
+            raise SystemExit(f"{self.label} died (exit {self.proc.wait()}) after the moves {moves}")
+        move, rollouts, seconds = reply
         self.rollouts += int(rollouts)
         self.seconds += float(seconds)
         self.moves += 1

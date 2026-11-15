@@ -373,6 +373,34 @@ void freeNode(Node* node) {
 }
 
 
+// ---------- PARALLEL SIMULATION ----------
+/* Phase (3) of getBestMove: the K * per_leaf rollouts of one iteration,
+   shared among the threads of the enclosing parallel region. Each thread adds
+   to private copies of score, xWins and oWins (initialized to 0), and
+   the reduction sums them at the end of the loop, so no atomic is
+   needed; the results are integers, so the sums do not depend on the
+   order. schedule(dynamic): the length of a rollout varies, and the
+   cores are not equally fast (4 Zen 5 + 8 Zen 5c), so static blocks
+   would leave the fast threads waiting at the barrier.
+   The loop is in a function of its own because GCC allocates the
+   private copies of a reduction over array sections on the stack of
+   the enclosing function, at every execution of the `for`, and frees
+   them only when that function returns. Inside the parallel region
+   the stack would grow at every iteration of the search; here it is freed at every return. */
+void simulateLeaves(Node** leaves, int n_leaves, int per_leaf,
+                    int* score, int* xWins, int* oWins, rng_t* rng) {
+    const long total = (long)n_leaves * per_leaf;
+#pragma omp for schedule(dynamic, CHUNK) reduction(+:score[:n_leaves], xWins[:n_leaves], oWins[:n_leaves])
+    for (long j = 0; j < total; j++) {
+        const int k = j / per_leaf;
+        const double result = simulateRandomPlayout(leaves[k]->state, rng);
+        score[k] += (int)result;
+        xWins[k] += (result == 1.0);
+        oWins[k] += (result == -1.0);
+    }
+}
+
+
 // ---------- MAIN MCTS LOOP ----------
 // Run iterations of (selection -> expansion -> simulation -> backpropagation)
 // until `budget` rollouts are done or the time `deadline` is reached, and return
@@ -400,14 +428,9 @@ int getBestMove(GameState state, const Engine* e, long budget, double deadline) 
          by one thread at a time, so it needs no lock. The K leaves are
          selected one after the other, each with its virtual loss, so
          that every selection sees the previous ones.
-       - (3) simulation: `for` over the K * M/K rollouts. The leaves are
-         only read. schedule(dynamic): the length of a rollout varies,
-         and the cores are not equally fast (4 Zen 5 + 8 Zen 5c), so
-         static blocks would leave the fast threads waiting at the
-         barrier. score, xWins and oWins: each thread adds to a private
-         copy (initialized to 0); the reduction sums the copies at the
-         end of the loop, so no atomic is needed. The results are
-         integers (-1, 0, +1), so the sums do not depend on the order.
+       - (3) simulation: `for` over the K * M/K rollouts, with a
+         reduction of the results (see simulateLeaves). The leaves are
+         only read.
        - (4) backpropagation: `single`, like (1). It also decides whether
          to stop; the barrier at its end makes every thread see the same
          `stop`, so all of them leave the loop together.
@@ -445,15 +468,8 @@ int getBestMove(GameState state, const Engine* e, long budget, double deadline) 
             // implicit barrier
 
             // (3) SIMULATION: play out to the end randomly
-#pragma omp for schedule(dynamic, CHUNK) reduction(+:score[:n_leaves], xWins[:n_leaves], oWins[:n_leaves])
-            for (long j = 0; j < total; j++) {
-                const int k = j / per_leaf;
-                const double result = simulateRandomPlayout(leaves[k]->state, &rng);
-                score[k] += (int)result;
-                xWins[k] += (result == 1.0);
-                oWins[k] += (result == -1.0);
-            }
-            // implicit barrier
+            simulateLeaves(leaves, n_leaves, per_leaf, score, xWins, oWins, &rng);
+            // implicit barrier (at the end of the `for` in simulateLeaves)
 
             // (4) BACKPROPAGATION: remove the virtual loss, add the real results
 #pragma omp single
