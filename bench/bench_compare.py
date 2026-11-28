@@ -26,17 +26,13 @@ Three comparisons, each made when at least two values are in common:
 
 Metrics:
   CUDA speedup                 T_omp(p) / T_cuda
-  CUDA speedup incl. overhead  T_omp(p) / (T_cuda + one-off overhead)
+  CUDA speedup incl. overhead  T_omp(p) / total CUDA time (T_cuda + one-off setup)
   throughput                   rollouts / T, for CUDA and for each OpenMP p
   leaves/s                     throughput * K / M: how fast the tree grows
   scaling                      throughput relative to the first value of the
                                x axis, each platform against itself
-  overhead share               OpenMP O(p) / T(p); CUDA (T - kernel time) / T.
-                               Time not spent on rollouts; O(p) also includes
-                               load imbalance, so they are not the same quantity
-  break-even                   rollouts per search above which CUDA, with its
-                               one-off overhead, is faster than OpenMP:
-                               overhead / (1/throughput_omp - 1/throughput_cuda)
+  overhead                     OpenMP O(p) = T(p) - T(1)/p; CUDA one-off setup +
+                               copies of every iteration [s]
   score                        with --match: win rate of engine A, per time per
                                move, with its 95% Wilson interval
 
@@ -51,6 +47,7 @@ Example:
 """
 
 import argparse
+import math
 import re
 from pathlib import Path
 
@@ -63,13 +60,50 @@ INK2 = "#52514e"
 SURFACE, GRID, AXIS = "#fcfcfb", "#e1e0d9", "#c3c2b7"
 HEADER = re.compile(r"\(K = (\d+), (?:M = (\d+), )?board (\S+), rollouts/search ([\d,]+)")
 
+def tick_label(v, _):
+    """Plain numbers (0.5, 20, 300) or a x 10^n for the large and small ones."""
+    if 1e-3 <= v < 1e5:
+        return f"{v:g}"
+    e = math.floor(math.log10(v) + 1e-9)
+    m = round(v / 10 ** e, 3)
+    return rf"$10^{{{e}}}$" if m == 1 else rf"${m:g}\times10^{{{e}}}$"
+
+
+def set_log_y(ax):
+    """Log y axis with labels only on 1, 2, 5 per decade (or on every
+    decade, if the values span many of them); the minor ticks have no
+    label, so no two labels overlap. Call it after plotting."""
+    from matplotlib.ticker import FuncFormatter, LogLocator, NullLocator
+    ax.set_yscale("log")
+    lo, hi = ax.get_ylim()
+    span = hi / lo
+    subs = (1.0,) if span > 1e4 else (1.0, 2.0, 5.0) if span > 10 else (1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0)
+    ax.yaxis.set_major_locator(LogLocator(base=10, subs=subs))
+    ticks = [m * 10.0 ** e for e in range(math.floor(math.log10(lo)) - 1, math.ceil(math.log10(hi)) + 1)
+             for m in subs]
+    ax.set_ylim(max(t for t in ticks if t <= lo), min(t for t in ticks if t >= hi))   # a label at both ends
+    ax.yaxis.set_major_formatter(FuncFormatter(tick_label))
+    ax.yaxis.set_minor_locator(NullLocator())
+    ax.tick_params(colors=INK2, length=3)
+
+
+def legend_above(ax):
+    """Legend above the plot area, so it never covers a line; it reads
+    left to right, as many columns as the length of the labels allows."""
+    handles, labels = ax.get_legend_handles_labels()
+    longest = max(map(len, labels))
+    ncol = min(len(labels), 3 if longest <= 22 else 2 if longest <= 40 else 1)
+    order = [i for c in range(ncol) for i in range(c, len(labels), ncol)]   # matplotlib fills columns
+    ax.legend([handles[i] for i in order], [labels[i] for i in order], frameon=False, loc="lower left",
+              bbox_to_anchor=(0, 1.02), ncol=ncol, borderaxespad=0, columnspacing=1.5)
+
 
 # ---------------------------------------------------------------------------
 # reading the metrics
 # ---------------------------------------------------------------------------
 
 def read_omp(dirs):
-    """{(board, K, M, rollouts): {p: {"time", "overhead", "throughput", "serial"}}}."""
+    """{(board, K, M, rollouts): {p: {"time", "overhead", "throughput"}}}."""
     data = {}
     for d in dirs:
         key = None
@@ -82,14 +116,14 @@ def read_omp(dirs):
             cells = line.split()
             if key is not None and len(cells) == 7 and cells[0].isdigit():
                 data[key][int(cells[0])] = {"time": float(cells[1]), "overhead": float(cells[4]),
-                                            "throughput": float(cells[5]), "serial": float(cells[6])}
+                                            "throughput": float(cells[5])}
     if not data:
         raise SystemExit(f"no OpenMP results found in {dirs}")
     return data
 
 
 def read_cuda(dirs):
-    """{(board, K, M, rollouts): {"time", "overhead", "total", "copy", "kernel", ...}}."""
+    """{(board, K, M, rollouts): {"time", "overhead", "total", "throughput"}}."""
     data = {}
     for d in dirs:
         head = None
@@ -99,12 +133,11 @@ def read_cuda(dirs):
                 head = (h.group(3), int(h.group(1)), int(h.group(4).replace(",", "")))
                 continue
             cells = line.split()
-            if head is not None and len(cells) == 16 and cells[0].isdigit():
+            if head is not None and len(cells) == 12 and cells[0].isdigit():
                 board, k, rollouts = head
                 data[(board, k, int(cells[0]), rollouts)] = {
                     "time": float(cells[3]), "overhead": float(cells[5]), "total": float(cells[6]),
-                    "copy": float(cells[7]), "kernel": float(cells[8]), "throughput": float(cells[9]),
-                    "serial": float(cells[14]), "copy_share": float(cells[15])}
+                    "throughput": float(cells[8])}
     if not data:
         raise SystemExit(f"no CUDA results found in {dirs}")
     return data
@@ -134,19 +167,14 @@ def make_row(key, o, c):
     refs = {p: o[p] for p in REF_P if p in o}
     refs["best"], refs["max"] = o[best_p], o[max_p]
     row = {"board": board, "k": k, "m": m, "rollouts": rollouts, "best_p": best_p, "max_p": max_p,
-           "c": c, "cuda_leaves": c["throughput"] * k / m,
-           "cuda_overhead_share": (c["time"] - c["kernel"]) / c["time"] if c["time"] else None}
+           "c": c, "cuda_leaves": c["throughput"] * k / m}
     for name, r in refs.items():
         row[f"time_{name}"] = r["time"]
         row[f"throughput_{name}"] = r["throughput"]
         row[f"leaves_{name}"] = r["throughput"] * k / m
         row[f"speedup_{name}"] = r["time"] / c["time"] if c["time"] else None
         row[f"speedup_total_{name}"] = r["time"] / c["total"] if c["total"] else None
-        gain = 1 / r["throughput"] - 1 / c["throughput"]    # s per rollout saved by the GPU
-        row[f"breakeven_{name}"] = c["overhead"] / gain if gain > 0 else None
     row["omp_overhead"] = refs["max"]["overhead"]
-    row["omp_overhead_share"] = refs["max"]["overhead"] / refs["max"]["time"]
-    row["omp_serial"] = refs["max"]["serial"]
     return row
 
 
@@ -198,15 +226,12 @@ def report(title, axis, rows, refs):
                      f" {f(r[f'speedup_total_{k}'], '.2f'):>11}")
         out.append(line)
     out.append(f"{axis:>7} {'thr_cuda':>11} {'thr_omp':>11} {'leaves_cuda':>12} {'leaves_omp':>11} "
-               f"{'O(p) [s]':>9} {'O/T':>6} {'ser_omp':>8} {'ser_cuda':>9} {'copy':>6} {'not kernel':>11} "
-               f"{'break-even':>11}")
+               f"{'O(p) [s]':>9} {'ovh_cuda':>9}")
     for r in rows:
         c = r["c"]
         out.append(f"{r[axis]:>7} {c['throughput']:>11.3e} {r['throughput_max']:>11.3e} "
                    f"{r['cuda_leaves']:>12.3e} {r['leaves_max']:>11.3e} {r['omp_overhead']:>9.3f} "
-                   f"{r['omp_overhead_share']:>6.3f} {r['omp_serial']:>8.3f} {c['serial']:>9.3f} "
-                   f"{c['copy_share']:>6.3f} {f(r['cuda_overhead_share'], '.3f'):>11} "
-                   f"{f(r['breakeven_max'], '.3e'):>11}")
+                   f"{c['overhead']:>9.3f}")
     return "\n".join(out)
 
 
@@ -236,8 +261,10 @@ def load_plt():
     return plt
 
 
-def figure(plt, out_dir, name, xlabel, ylabel, xs, ticks, series, log_x=False, log_y=False, hline=None):
-    """series: [(label, ys, color)]; a point without a value is skipped."""
+def figure(plt, out_dir, name, xlabel, ylabel, xs, ticks, series, log_x=False, log_y=False, hline=None,
+           y_range=None):
+    """series: [(label, ys, color)]; a point without a value is skipped. y_range
+    (lo, hi): values the y axis must also cover, so that related plots share it."""
     f, ax = plt.subplots(figsize=(7.5, 4.6))
     f.patch.set_facecolor(SURFACE)
     ax.set_facecolor(SURFACE)
@@ -261,21 +288,23 @@ def figure(plt, out_dir, name, xlabel, ylabel, xs, ticks, series, log_x=False, l
         pts = [(x, y) for x, y in zip(xs, ys) if y is not None]
         ax.plot([p[0] for p in pts], [p[1] for p in pts], "-o", color=color, linewidth=2.2, markersize=7,
                 markeredgecolor=SURFACE, markeredgewidth=1.5, label=label)
+    if y_range is not None:
+        if log_y:
+            ax.set_yscale("log")                # limits on the scale they will be drawn on
+        lo, hi = ax.get_ylim()
+        ax.set_ylim(min(lo, y_range[0]), max(hi, y_range[1]))
     if log_y:                                   # values span orders of magnitude
-        from matplotlib.ticker import FuncFormatter
-        ax.set_yscale("log")
-        ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:g}"))
-        ax.yaxis.set_minor_formatter(FuncFormatter(lambda v, _: f"{v:g}"))
+        set_log_y(ax)
     else:
         ax.set_ylim(bottom=0)
-    ax.legend(frameon=False, loc="best")
+    legend_above(ax)
     f.tight_layout()
     f.savefig(out_dir / f"{name}.png", dpi=150)
     plt.close(f)
     print(f"plot: {out_dir / (name + '.png')}")
 
 
-def plot_study(plt, out_dir, axis, rows, refs):
+def plot_study(plt, out_dir, axis, rows, refs, speedup_range=None):
     """prefix compare_ (axis M) or compare_by_<axis>_ (K, board)."""
     prefix = "compare_" if axis == "m" else f"compare_by_{'K' if axis == 'k' else axis}_"
     xlabel = {"m": "rollouts per iteration M", "k": "leaves per iteration K", "board": "board"}[axis]
@@ -289,12 +318,12 @@ def plot_study(plt, out_dir, axis, rows, refs):
         log_x = max(xs) / min(xs) > 32
     p_max = rows[0]["max_p"]
 
-    def fig(name, ylabel, series, log_y=False, hline=None):
-        figure(plt, out_dir, prefix + name, xlabel, ylabel, xs, ticks, series, log_x, log_y, hline)
+    def fig(name, ylabel, series, log_y=False, hline=None, y_range=None):
+        figure(plt, out_dir, prefix + name, xlabel, ylabel, xs, ticks, series, log_x, log_y, hline, y_range)
 
     even = (1, "CUDA = OpenMP")
     fig("speedup", "CUDA speedup", [(lb, [r[f"speedup_{k}"] for r in rows], REF_COLORS[k]) for k, lb in refs],
-        log_y=True, hline=even)
+        log_y=True, hline=even, y_range=speedup_range)
     thr = [("CUDA", [r["c"]["throughput"] for r in rows], CUDA_COLOR)]
     thr += [(lb, [r[f"throughput_{k}"] for r in rows], REF_COLORS[k]) for k, lb in refs]
     fig("throughput", "throughput [rollouts/s]", thr, log_y=True)
@@ -303,13 +332,13 @@ def plot_study(plt, out_dir, axis, rows, refs):
         [("CUDA", [r["c"]["throughput"] / c0 for r in rows], CUDA_COLOR),
          (f"OpenMP {p_max} threads", [r["throughput_max"] / o0 for r in rows], OMP_COLOR)],
         log_y=True)
-    fig("overhead", "share of T not spent on rollouts",
-        [("CUDA: (T - kernel) / T", [r["cuda_overhead_share"] for r in rows], CUDA_COLOR),
-         (f"OpenMP {p_max} threads: O(p) / T(p)", [r["omp_overhead_share"] for r in rows], OMP_COLOR)])
+    fig("overhead", "overhead [s]",
+        [("CUDA: setup + copies", [r["c"]["overhead"] for r in rows], CUDA_COLOR),
+         (f"OpenMP {p_max} threads: O(p)", [r["omp_overhead"] for r in rows], OMP_COLOR)], log_y=True)
     if axis == "m":
         fig("speedup_total", "CUDA speedup incl. overhead",
             [(lb, [r[f"speedup_total_{k}"] for r in rows], REF_COLORS[k]) for k, lb in refs],
-            log_y=True, hline=even)
+            log_y=True, hline=even, y_range=speedup_range)
         fig("leaves", "leaves selected per second",
             [("CUDA", [r["cuda_leaves"] for r in rows], CUDA_COLOR),
              (f"OpenMP {p_max} threads", [r["leaves_max"] for r in rows], OMP_COLOR)], log_y=True)
@@ -349,7 +378,7 @@ def plot_match(plt, out_dir, rows):
                     markersize=7, markeredgecolor=SURFACE, markeredgewidth=1.5, capsize=3, elinewidth=1.2,
                     label=f"{pair[0]} vs {pair[1]}")
     ax.set_ylim(0, 1.0)
-    ax.legend(frameon=False, loc="best", fontsize=8)
+    legend_above(ax)
     f.tight_layout()
     f.savefig(out_dir / "compare_winrate.png", dpi=150)
     plt.close(f)
@@ -382,8 +411,9 @@ def main():
         raise SystemExit("nothing to compare: every study needs at least two values in common")
 
     text = (f"OpenMP vs CUDA: {', '.join(args.omp)} vs {', '.join(args.cuda)}\n"
-            "S(p) = T_omp(p) / T_cuda; S_tot(p) = T_omp(p) / (T_cuda + ovh); thr = rollouts/s; "
-            "thr_omp, leaves_omp, O(p), ser_omp, break-even: OpenMP max p\n")
+            "S(p) = T_omp(p) / T_cuda; S_tot(p) = T_omp(p) / total CUDA time (T_cuda + one-off setup); "
+            "ovh, ovh_cuda = CUDA overhead (one-off setup + copies); thr = rollouts/s; "
+            "thr_omp, leaves_omp, O(p): OpenMP max p\n")
     titles = {"m": "By M", "k": "By K", "board": "By board"}
     for a, g, refs in studies:
         text += report(titles[a], a, g, refs) + "\n"
@@ -395,8 +425,12 @@ def main():
     plt = load_plt()
     if plt is None:
         return
+    # one y range for the speedup plots of every study, so that they can be compared
+    speedups = [r[f"{s}_{k}"] for _, g, refs in studies for r in g for k, _ in refs
+                for s in ("speedup", "speedup_total") if r.get(f"{s}_{k}") is not None]
+    speedup_range = (min(speedups), max(speedups)) if speedups else None
     for a, g, refs in studies:
-        plot_study(plt, out_dir, a, g, refs)
+        plot_study(plt, out_dir, a, g, refs, speedup_range)
     if match:
         plot_match(plt, out_dir, match)
 

@@ -1,0 +1,45 @@
+CUDA scaling: ./cuda-mcts; one line per K
+throughput = rollouts / T; incl. overhead = rollouts / Total time; serial = selection + backpropagation time [s]; blocks = ceil(M / 256)
+overhead = one-off setup (context, kernel loading, allocation) + copies of every iteration; total = T + one-off setup
+spread = (max T - min T) / median T over 5 runs; pinned to CPUs [0, 1, 2, 3]
+NOTE: serial [s] of this run was converted from the serial share (3 decimals) printed at the time: serial = share * T, so small values are approximate.
+
+K = 1  (K = 1, board 6x7, rollouts/search 25,165,824)
+      M blocks   iters     T [s]  spread  overhead [s]  total [s] kernel [s]   rollouts/s    incl. ovh    iters/s serial [s]
+    768      3  163840     4.724   0.002         1.368      4.824      3.298   2.6636e+07   2.6084e+07    34682.5     0.1464
+   3072     12   40960     1.239   0.002         0.423      1.344      0.885   1.0156e+08   9.3623e+07    33058.9     0.0347
+  12288     48   10240     0.417   0.002         0.181      0.517      0.329   3.0175e+08   2.4338e+08    24556.4     0.0071
+  49152    192    2560     0.336   0.000         0.118      0.433      0.314   3.7449e+08   2.9060e+08     7619.0     0.0010
+ 196608    768     640     0.314   0.000         0.198      0.507      0.309   4.0073e+08   2.4818e+08     2038.2     0.0000
+
+K = 4  (K = 4, board 6x7, rollouts/search 25,165,824)
+      M blocks   iters     T [s]  spread  overhead [s]  total [s] kernel [s]   rollouts/s    incl. ovh    iters/s serial [s]
+    768      3  163840     4.832   0.003         1.374      4.931      2.859   2.6041e+07   2.5518e+07    33907.3     0.6620
+   3072     12   40960     1.208   0.008         0.417      1.306      0.730   1.0416e+08   9.6347e+07    33907.3     0.1534
+  12288     48   10240     0.392   0.005         0.183      0.493      0.278   3.2099e+08   2.5523e+08    26122.4     0.0321
+  49152    192    2560     0.300   0.000         0.196      0.474      0.272   4.1943e+08   2.6546e+08     8533.3     0.0051
+ 196608    768     640     0.289   0.000         0.129      0.413      0.283   4.3539e+08   3.0467e+08     2214.5     0.0009
+
+K = 16  (K = 16, board 6x7, rollouts/search 25,165,824)
+      M blocks   iters     T [s]  spread  overhead [s]  total [s] kernel [s]   rollouts/s    incl. ovh    iters/s serial [s]
+    768      3  163840     6.962   0.007         1.415      7.059      2.662   1.8074e+07   1.7825e+07    23533.5     2.8196
+   3072     12   40960     1.731   0.011         0.429      1.830      0.764   7.2692e+07   6.8759e+07    23662.6     0.6024
+  12288     48   10240     0.469   0.011         0.201      0.587      0.245   2.6829e+08   2.1436e+08    21833.7     0.1379
+  49152    192    2560     0.276   0.000         0.124      0.378      0.226   4.5590e+08   3.3288e+08     9275.4     0.0270
+ 196608    768     640     0.276   0.000         0.104      0.374      0.266   4.5590e+08   3.3644e+08     2318.8     0.0039
+
+K = 64  (K = 64, board 6x7, rollouts/search 25,165,824)
+      M blocks   iters     T [s]  spread  overhead [s]  total [s] kernel [s]   rollouts/s    incl. ovh    iters/s serial [s]
+    768      3  163840    17.151   0.013         2.138     17.250      3.055   7.3365e+06   7.2944e+06     9552.8    11.2511
+   3072     12   40960     3.895   0.013         0.602      3.999      0.785   3.2305e+07   3.1465e+07    10516.0     2.4539
+  12288     48   10240     0.982   0.014         0.219      1.080      0.234   1.2814e+08   1.1651e+08    10427.7     0.5971
+  49152    192    2560     0.376   0.005         0.124      0.474      0.242   3.3465e+08   2.6546e+08     6808.5     0.1049
+ 196608    768     640     0.270   0.007         0.136      0.399      0.245   4.6603e+08   3.1536e+08     2370.4     0.0189
+
+K = 256  (K = 256, board 6x7, rollouts/search 25,165,824)
+      M blocks   iters     T [s]  spread  overhead [s]  total [s] kernel [s]   rollouts/s    incl. ovh    iters/s serial [s]
+    768      3  163840    56.956   0.015         2.379     57.096      3.477   2.2092e+06   2.2038e+06     2876.6    46.9887
+   3072     12   40960    12.797   0.021         0.661     12.898      0.889   9.8327e+06   9.7557e+06     3200.8    10.4424
+  12288     48   10240     2.906   0.052         0.240      3.012      0.277   4.3300e+07   4.1776e+07     3523.7     2.3248
+  49152    192    2560     0.797   0.018         0.137      0.898      0.216   1.5788e+08   1.4012e+08     3212.0     0.5077
+ 196608    768     640     0.320   0.006         0.108      0.419      0.210   3.9322e+08   3.0031e+08     2000.0     0.0970

@@ -37,17 +37,16 @@ Metrics, for each line (T_serial = T(1), the program run with 1 thread):
   efficiency        E(p) = T(1) / (p * T(p))
   overhead          O(p) = T(p) - T(1) / p     (estimated)
   throughput        rollouts / T(p)            (rollouts/s)
-  serial share      (selection + backpropagation time) / T(p): the part done by one thread
+  serial time       selection + backpropagation time [s]: the part done by one thread
 With --weak (R rollouts per thread): weak efficiency Ew(p) = T(1) / T(p).
 
 Plots (x axis: threads p): omp_time, omp_speedup, omp_efficiency,
-omp_overhead, omp_throughput, omp_serial_share (.png); with --weak:
+omp_overhead, omp_throughput (.png); with --weak:
 omp_weak_time, omp_weak_efficiency, omp_weak_throughput. The plots mark where
 SMT starts (more threads than physical cores).
 Summary plots, strong scaling with at least two lines only (x axis: the
 parameter that varies, M, K or board; one line for p = physical cores and one
-for p = T): omp_by_<param>_speedup, omp_by_<param>_throughput,
-omp_by_<param>_serial (.png).
+for p = T): omp_by_<param>_speedup, omp_by_<param>_throughput (.png).
 
 Example:
   ./bench/bench_omp.py ./omp-mcts --out-dir results/omp-M
@@ -65,6 +64,17 @@ from pathlib import Path
 COLORS = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300"]
 INK, INK2 = "#0b0b0b", "#52514e"
 SURFACE, GRID, AXIS = "#fcfcfb", "#e1e0d9", "#c3c2b7"
+
+
+def legend_above(ax):
+    """Legend above the plot area, so it never covers a line; it reads
+    left to right, as many columns as the length of the labels allows."""
+    handles, labels = ax.get_legend_handles_labels()
+    longest = max(map(len, labels))
+    ncol = min(len(labels), 3 if longest <= 22 else 2 if longest <= 40 else 1)
+    order = [i for c in range(ncol) for i in range(c, len(labels), ncol)]   # matplotlib fills columns
+    ax.legend([handles[i] for i in order], [labels[i] for i in order], frameon=False, loc="lower left",
+              bbox_to_anchor=(0, 1.02), ncol=ncol, borderaxespad=0, columnspacing=1.5)
 
 
 def thread_list(t_max):
@@ -117,10 +127,10 @@ def report(lines, weak):
                            f"{r['throughput']:>12.4e}")
         else:
             out.append(f"{'p':>4} {'T(p) [s]':>10} {'speedup':>8} {'efficiency':>10} {'overhead [s]':>12} "
-                       f"{'rollouts/s':>12} {'serial':>7}")
+                       f"{'rollouts/s':>12} {'serial [s]':>10}")
             for r in ln["rows"]:
                 out.append(f"{r['p']:>4} {r['time']:>10.4f} {r['speedup']:>8.3f} {r['efficiency']:>10.3f} "
-                           f"{r['overhead']:>12.4f} {r['throughput']:>12.4e} {r['serial']:>7.3f}")
+                           f"{r['overhead']:>12.4f} {r['throughput']:>12.4e} {r['serial']:>10.4f}")
     return "\n".join(out)
 
 
@@ -162,7 +172,7 @@ def plot(lines, dim, out_dir, weak):
                        label=f"SMT starts ({phys} physical cores)")
         if ylim_bottom is not None:
             ax.set_ylim(bottom=ylim_bottom, top=ylim_top)
-        ax.legend(frameon=False, loc="best")
+        legend_above(ax)
         f.tight_layout()
         f.savefig(out_dir / f"{name}.png", dpi=150)
         plt.close(f)
@@ -179,7 +189,6 @@ def plot(lines, dim, out_dir, weak):
     fig("omp_efficiency", "efficiency", "efficiency", ideal=lambda x: [1] * len(x))
     fig("omp_overhead", "overhead [s]", "overhead", ylim_bottom=min(0, min_overhead * 1.1))
     fig("omp_throughput", "throughput [rollouts/s]", "throughput")
-    fig("omp_serial_share", "serial share of T(p)", "serial", ylim_top=1.0)
     if len(lines) > 1:
         summary(lines, dim, out_dir, plt, [p for p in (phys, max(x_all)) if p in x_all])
 
@@ -221,7 +230,7 @@ def summary(lines, dim, out_dir, plt, ps):
             ax.plot(xs, ys, "-o", color=color, linewidth=2.2, markersize=7, markeredgecolor=SURFACE,
                     markeredgewidth=1.5, label=f"p = {p}")
         ax.set_ylim(bottom=0, top=ylim_top or 1.1 * y_max)     # room for the legend
-        ax.legend(frameon=False, loc="best")
+        legend_above(ax)
         f.tight_layout()
         name = f"omp_by_{dim}_{key}"
         f.savefig(out_dir / f"{name}.png", dpi=150)
@@ -230,14 +239,37 @@ def summary(lines, dim, out_dir, plt, ps):
 
     fig("speedup", "speedup")
     fig("throughput", "throughput [rollouts/s]")
-    fig("serial", "serial share of T(p)", ylim_top=1.0)
+
+
+LINE_HEAD = re.compile(r"^(.+?)  \(K = (\d+), M = (\d+), board (\S+), rollouts/search ([\d,]+)")
+
+
+def replot(out_dir, weak):
+    """Draw the plots again from the metrics file in out_dir, without running anything."""
+    text = (out_dir / ("weak_metrics.txt" if weak else "metrics.txt")).read_text().splitlines()
+    dim = text[0].split("one line per ")[1].strip()
+    columns = ("p", "time", "efficiency", "throughput") if weak else \
+              ("p", "time", "speedup", "efficiency", "overhead", "throughput", "serial")
+    lines = []
+    for s in text:
+        h = LINE_HEAD.match(s)
+        if h:
+            lines.append({"label": h[1], "k": int(h[2]), "m": int(h[3]), "board": h[4],
+                          "rollouts": int(h[5].replace(",", "")), "rows": []})
+            continue
+        cells = s.split()
+        if lines and len(cells) == len(columns) and cells[0].isdigit():
+            r = dict(zip(columns, map(float, cells)))
+            r["p"] = int(r["p"])
+            lines[-1]["rows"].append(r)
+    plot(lines, dim, out_dir, weak)
 
 
 def main():
     ap = argparse.ArgumentParser(description="OpenMP scaling",
                                  formatter_class=argparse.RawDescriptionHelpFormatter,
                                  epilog=__doc__)
-    ap.add_argument("exe", nargs="+", help="compiled program(s), e.g. ./omp-mcts")
+    ap.add_argument("exe", nargs="*", help="compiled program(s), e.g. ./omp-mcts")
     ap.add_argument("--T", type=int, default=24, help="maximum number of threads")
     ap.add_argument("--K", type=int, nargs="+", default=[16], help="leaves per iteration")
     ap.add_argument("--M", type=int, nargs="+", default=[384, 1536, 6144, 24576],
@@ -246,7 +278,14 @@ def main():
     ap.add_argument("--weak", action="store_true", help="rollouts per search = R * p")
     ap.add_argument("--out-dir", default=str(Path(__file__).parent / "results" / "omp"),
                     help="where to save metrics.txt and the plots")
+    ap.add_argument("--replot", action="store_true",
+                    help="only draw the plots again from the metrics in --out-dir")
     args = ap.parse_args()
+    if args.replot:
+        replot(Path(args.out_dir), args.weak)
+        return
+    if not args.exe:
+        ap.error("the following arguments are required: exe")
 
     # one line per value of the parameter that varies: board (executables), M or K
     varying = [d for d, v in (("board", args.exe), ("M", args.M), ("K", args.K)) if len(v) > 1]
@@ -272,8 +311,7 @@ def main():
             print(f"board {res['board']:<6} K={k:<4} M={m:<7} p={p:<3} T(p) = {res['time']:.4f} s")
             ln["rows"].append({"p": p, "time": res["time"],
                                "throughput": res["rollouts"] / res["time"] if res["time"] else float("nan"),
-                               "serial": (res["selection"] + res["backprop"]) / res["time"]
-                               if res["time"] else float("nan")})
+                               "serial": res["selection"] + res["backprop"]})
         ln["label"] = {"board": f"board {ln['board']}", "M": f"M = {m:,}", "K": f"K = {k}"}[dim]
         t1 = ln["rows"][0]["time"]                   # T_serial = T(1)
         for r in ln["rows"]:
@@ -290,7 +328,7 @@ def main():
         head = ("OpenMP weak scaling: rollouts per search = R * p; weak efficiency = T(1)/T(p)")
     else:
         head = ("T_serial = T(1); speedup = T(1)/T(p); efficiency = T(1)/(p*T(p)); "
-                "overhead = T(p) - T(1)/p; serial = (selection + backpropagation)/T(p)")
+                "overhead = T(p) - T(1)/p; serial = selection + backpropagation time [s]")
     text = (f"OpenMP scaling: {', '.join(args.exe)}; one line per {dim}\n{head}\n"
             f"{report(lines, args.weak)}\n")
     name = "weak_metrics.txt" if args.weak else "metrics.txt"

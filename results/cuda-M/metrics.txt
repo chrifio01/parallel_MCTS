@@ -1,0 +1,13 @@
+CUDA scaling: ./cuda-mcts; one line per K
+throughput = rollouts / T; incl. overhead = rollouts / Total time; serial = selection + backpropagation time [s]; blocks = ceil(M / 256)
+overhead = one-off setup (context, kernel loading, allocation) + copies of every iteration; total = T + one-off setup
+spread = (max T - min T) / median T over 5 runs; pinned to CPUs [0, 1, 2, 3]
+NOTE: serial [s] of this run was converted from the serial share (3 decimals) printed at the time: serial = share * T, so small values are approximate.
+
+K = 16  (K = 16, board 6x7, rollouts/search 25,165,824)
+      M blocks   iters     T [s]  spread  overhead [s]  total [s] kernel [s]   rollouts/s    incl. ovh    iters/s serial [s]
+    768      3  163840     6.909   0.007         1.412      7.006      2.662   1.8212e+07   1.7960e+07    23714.0     2.7774
+   3072     12   40960     1.731   0.010         0.427      1.829      0.764   7.2692e+07   6.8797e+07    23662.6     0.6024
+  12288     48   10240     0.468   0.009         0.180      0.565      0.245   2.6887e+08   2.2271e+08    21880.3     0.1371
+  49152    192    2560     0.276   0.004         0.124      0.378      0.226   4.5590e+08   3.3288e+08     9275.4     0.0270
+ 196608    768     640     0.276   0.000         0.143      0.413      0.266   4.5590e+08   3.0467e+08     2318.8     0.0039

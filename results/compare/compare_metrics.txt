@@ -1,0 +1,50 @@
+OpenMP vs CUDA: results/omp-M, results/omp-K, results/omp-board vs results/cuda-M, results/cuda-K, results/cuda-board
+S(p) = T_omp(p) / T_cuda; S_tot(p) = T_omp(p) / total CUDA time (T_cuda + one-off setup); ovh, ovh_cuda = CUDA overhead (one-off setup + copies); thr = rollouts/s; thr_omp, leaves_omp, O(p): OpenMP max p
+
+By M  (board = 6x7, K = 16, rollouts/search 25,165,824; OpenMP max p = 24)
+      m best p   T_cuda    ovh     T_omp(1)      S(1)    S_tot(1)    T_omp(12)     S(12)   S_tot(12)    T_omp(24)     S(24)   S_tot(24)  T_omp(best)   S(best) S_tot(best)
+    768     14    6.925  1.413       54.114      7.81        7.70       12.473      1.80        1.78       12.675      1.83        1.80       10.883      1.57        1.55
+   3072     24    1.733  0.427       45.501     26.26       24.77        6.831      3.94        3.72        5.338      3.08        2.91        5.338      3.08        2.91
+  12288     24    0.468  0.181       57.708    123.31      101.78        6.805     14.54       12.00        5.549     11.86        9.79        5.549     11.86        9.79
+  49152     24    0.276  0.120       71.906    260.53      192.26        9.462     34.28       25.30        6.143     22.26       16.43        6.143     22.26       16.43
+ 196608     20    0.276  0.163       95.333    345.41      220.68       10.710     38.80       24.79        8.508     30.83       19.69        8.407     30.46       19.46
+      m    thr_cuda     thr_omp  leaves_cuda  leaves_omp  O(p) [s]  ovh_cuda
+    768   1.817e+07   9.927e+06    3.785e+05   2.068e+05    10.420     1.413
+   3072   7.261e+07   2.357e+07    3.782e+05   1.228e+05     3.442     0.427
+  12288   2.689e+08   2.268e+07    3.501e+05   2.953e+04     3.144     0.181
+  49152   4.559e+08   2.048e+07    1.484e+05   6.668e+03     3.147     0.120
+ 196608   4.559e+08   1.479e+07    3.710e+04   1.204e+03     4.536     0.163
+
+By K  (board = 6x7, M = 49152, rollouts/search 25,165,824; OpenMP max p = 24)
+      k best p   T_cuda    ovh     T_omp(1)      S(1)    S_tot(1)    T_omp(12)     S(12)   S_tot(12)    T_omp(24)     S(24)   S_tot(24)
+      1     24    0.336  0.118      102.310    304.49      236.28       11.554     34.39       26.68        8.936     26.60       20.64
+      4     24    0.300  0.196       82.107    273.69      173.22       10.463     34.88       22.07        6.985     23.28       14.74
+     16     24    0.276  0.120       71.906    260.53      192.26        9.462     34.28       25.30        6.143     22.26       16.43
+     64     24    0.376  0.124       61.994    164.88      130.79        7.081     18.83       14.94        6.384     16.98       13.47
+    256     24    0.797  0.137       70.563     88.54       78.58        8.116     10.18        9.04        6.356      7.97        7.08
+      k    thr_cuda     thr_omp  leaves_cuda  leaves_omp  O(p) [s]  ovh_cuda
+      1   3.745e+08   1.408e+07    7.619e+03   2.865e+02     4.673     0.118
+      4   4.194e+08   1.801e+07    3.413e+04   1.466e+03     3.564     0.196
+     16   4.559e+08   2.048e+07    1.484e+05   6.668e+03     3.147     0.120
+     64   3.346e+08   1.971e+07    4.357e+05   2.566e+04     3.801     0.124
+    256   1.579e+08   1.980e+07    8.223e+05   1.031e+05     3.416     0.137
+
+By board  (K = 16, M = 12288, rollouts/search 25,165,824; OpenMP max p = 24)
+  board best p   T_cuda    ovh     T_omp(1)      S(1)    S_tot(1)    T_omp(12)     S(12)   S_tot(12)    T_omp(24)     S(24)   S_tot(24)
+    6x7     24    0.468  0.181       57.708    123.31      101.78        6.805     14.54       12.00        5.549     11.86        9.79
+    8x9     24    1.683  0.187      202.694    120.44      113.87       23.877     14.19       13.41       18.158     10.79       10.20
+  10x11     24    5.421  0.186      251.088     46.32       45.50       28.834      5.32        5.22       26.072      4.81        4.72
+  board    thr_cuda     thr_omp  leaves_cuda  leaves_omp  O(p) [s]  ovh_cuda
+    6x7   2.689e+08   2.268e+07    3.501e+05   2.953e+04     3.144     0.181
+    8x9   7.476e+07   6.930e+06    9.735e+04   9.023e+03     9.712     0.187
+  10x11   2.321e+07   4.826e+06    3.022e+04   6.284e+03    15.610     0.186
+
+Win rate of engine A, 95% Wilson interval
+CUDA K=16 M=49152 vs OpenMP p=24 K=16 M=12288, board 6x7, 10 ms/move, 100 games: W 74 D 6 L 20, score 0.770 [0.678, 0.842]; rollouts/move 7.34e+06 vs 4.01e+05; ms/move 10.0 vs 10.5
+CUDA K=16 M=49152 vs OpenMP p=24 K=16 M=12288, board 6x7, 100 ms/move, 100 games: W 60 D 7 L 33, score 0.635 [0.537, 0.723]; rollouts/move 9.6e+07 vs 5.82e+06; ms/move 100.3 vs 100.7
+CUDA K=16 M=49152 vs OpenMP p=1 K=1 M=1, board 6x7, 10 ms/move, 100 games: W 48 D 4 L 48, score 0.500 [0.404, 0.596]; rollouts/move 7.32e+06 vs 8.31e+03; ms/move 10.0 vs 10.0
+CUDA K=16 M=49152 vs OpenMP p=1 K=1 M=1, board 6x7, 100 ms/move, 100 games: W 30 D 11 L 59, score 0.355 [0.268, 0.453]; rollouts/move 9.07e+07 vs 8.71e+04; ms/move 100.4 vs 102.1
+OpenMP p=24 K=16 M=12288 vs OpenMP p=1 K=1 M=1, board 6x7, 10 ms/move, 100 games: W 27 D 6 L 67, score 0.300 [0.219, 0.396]; rollouts/move 4.01e+05 vs 8.11e+03; ms/move 10.6 vs 10.0
+OpenMP p=24 K=16 M=12288 vs OpenMP p=1 K=1 M=1, board 6x7, 100 ms/move, 100 games: W 23 D 11 L 66, score 0.285 [0.206, 0.380]; rollouts/move 5.7e+06 vs 8.55e+04; ms/move 100.7 vs 101.8
+CUDA K=1 M=49152 vs CUDA K=16 M=49152, board 6x7, 10 ms/move, 100 games: W 20 D 7 L 73, score 0.235 [0.163, 0.327]; rollouts/move 7e+06 vs 7.94e+06; ms/move 10.0 vs 10.0
+CUDA K=1 M=49152 vs CUDA K=16 M=49152, board 6x7, 100 ms/move, 100 games: W 31 D 17 L 52, score 0.395 [0.305, 0.493]; rollouts/move 9.63e+07 vs 9.51e+07; ms/move 100.0 vs 100.3

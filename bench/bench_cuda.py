@@ -39,30 +39,28 @@ Usage:
 
 Each run is:  EXE K M R
 The program prints "Elapsed time" T (searches only, including the
-host<->device copies of every iteration), "Overhead time" (context creation,
-kernel loading, device allocation, once per run), "Total time" (their sum),
-and the time spent in "Copy" (per iteration) and "Kernel" (launch + rollouts).
+host<->device copies of every iteration), "Overhead time" (one-off setup +
+copies of every iteration), "Total time" (the whole run) and "Kernel time"
+(launch + rollouts).
 
 Metrics, for each line and each M:
   wall-clock time           T
   throughput                rollouts / T                (rollouts/s)
   throughput incl. overhead rollouts / Total time
   iterations/s              tree iterations / T
-  relative speedup          S(M) = throughput(M) / throughput(M_min)
-                            (ideal: M / M_min, same time per iteration)
-  relative efficiency       E(M) = S(M) / (M / M_min)
-  serial share              (selection + backpropagation time) / T: the part
+  serial time               selection + backpropagation time [s]: the part
                             done by the host while the GPU waits
-  copy share                copy time / T: overhead of every iteration
-  overhead                  one-off overhead time, in the table
+  overhead                  "Overhead time": everything the GPU version needs
+                            besides the work of the algorithm [s], the one-off
+                            setup plus the host<->device copies of every
+                            iteration
+  total time                the time of the whole run
 
 Plots (x axis: M and blocks, log scale): cuda_time, cuda_throughput,
-cuda_throughput_total, cuda_iterations, cuda_speedup, cuda_efficiency,
-cuda_serial_share, cuda_copy_share (.png).
+cuda_throughput_total, cuda_iterations, cuda_overhead (.png).
 Summary plots, with at least two lines only (x axis: the parameter that
 varies, K or board; one line for each of the two largest M):
-cuda_by_<param>_throughput, cuda_by_<param>_iterations, cuda_by_<param>_serial,
-cuda_by_<param>_copy (.png).
+cuda_by_<param>_throughput, cuda_by_<param>_iterations, cuda_by_<param>_overhead (.png).
 
 Before the measures, the first configuration is run once, untimed: the first
 run after compiling also compiles the GPU code for your GPU.
@@ -74,6 +72,7 @@ Example:
 """
 
 import argparse
+import math
 import os
 import re
 import statistics
@@ -87,6 +86,43 @@ SURFACE, GRID, AXIS = "#fcfcfb", "#e1e0d9", "#c3c2b7"
 BLKDIM = 256                                    # threads per block in cuda-mcts.cu
 MIN_TIME = 0.1                                  # below it, 3 decimals give > 1% error
 MAX_SPREAD = 0.1                                # above it, the runs were disturbed
+
+def tick_label(v, _):
+    """Plain numbers (0.5, 20, 300) or a x 10^n for the large and small ones."""
+    if 1e-3 <= v < 1e5:
+        return f"{v:g}"
+    e = math.floor(math.log10(v) + 1e-9)
+    m = round(v / 10 ** e, 3)
+    return rf"$10^{{{e}}}$" if m == 1 else rf"${m:g}\times10^{{{e}}}$"
+
+
+def set_log_y(ax):
+    """Log y axis with labels only on 1, 2, 5 per decade (or on every
+    decade, if the values span many of them); the minor ticks have no
+    label, so no two labels overlap. Call it after plotting."""
+    from matplotlib.ticker import FuncFormatter, LogLocator, NullLocator
+    ax.set_yscale("log")
+    lo, hi = ax.get_ylim()
+    span = hi / lo
+    subs = (1.0,) if span > 1e4 else (1.0, 2.0, 5.0) if span > 10 else (1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0)
+    ax.yaxis.set_major_locator(LogLocator(base=10, subs=subs))
+    ticks = [m * 10.0 ** e for e in range(math.floor(math.log10(lo)) - 1, math.ceil(math.log10(hi)) + 1)
+             for m in subs]
+    ax.set_ylim(max(t for t in ticks if t <= lo), min(t for t in ticks if t >= hi))   # a label at both ends
+    ax.yaxis.set_major_formatter(FuncFormatter(tick_label))
+    ax.yaxis.set_minor_locator(NullLocator())
+    ax.tick_params(colors=INK2, length=3)
+
+
+def legend_above(ax):
+    """Legend above the plot area, so it never covers a line; it reads
+    left to right, as many columns as the length of the labels allows."""
+    handles, labels = ax.get_legend_handles_labels()
+    longest = max(map(len, labels))
+    ncol = min(len(labels), 3 if longest <= 22 else 2 if longest <= 40 else 1)
+    order = [i for c in range(ncol) for i in range(c, len(labels), ncol)]   # matplotlib fills columns
+    ax.legend([handles[i] for i in order], [labels[i] for i in order], frameon=False, loc="lower left",
+              bbox_to_anchor=(0, 1.02), ncol=ncol, borderaxespad=0, columnspacing=1.5)
 
 
 def run(exe, k, m, rollouts):
@@ -104,7 +140,7 @@ def run(exe, k, m, rollouts):
 
     return {"time": grab("Elapsed time"), "overhead": grab("Overhead time"),
             "total": grab("Total time"), "selection": grab("Selection time"),
-            "backprop": grab("Backpropagation time"), "copy": grab("Copy time"),
+            "backprop": grab("Backpropagation time"),
             "kernel": grab("Kernel time"), "rollouts": grab("Rollouts", int),
             "iterations": grab("Iterations", int), "board": grab(r"Board\.*", str)}
 
@@ -123,13 +159,13 @@ def report(lines):
         out.append(f"\n{ln['label']}  (K = {ln['k']}, board {ln['board']}, "
                    f"rollouts/search {ln['rollouts']:,})")
         out.append(f"{'M':>7} {'blocks':>6} {'iters':>7} {'T [s]':>9} {'spread':>7} {'overhead [s]':>13} "
-                   f"{'total [s]':>10} {'copy [s]':>9} {'kernel [s]':>10} {'rollouts/s':>12} {'incl. ovh':>12} "
-                   f"{'iters/s':>10} {'S(M)':>7} {'E(M)':>6} {'serial':>7} {'copy':>6}")
+                   f"{'total [s]':>10} {'kernel [s]':>10} {'rollouts/s':>12} {'incl. ovh':>12} "
+                   f"{'iters/s':>10} {'serial [s]':>10}")
         for r in ln["rows"]:
             out.append(f"{r['m']:>7} {r['blocks']:>6} {r['iterations']:>7} {r['time']:>9.3f} {r['spread']:>7.3f} "
-                       f"{r['overhead']:>13.3f} {r['total']:>10.3f} {r['copy']:>9.3f} {r['kernel']:>10.3f} "
+                       f"{r['overhead']:>13.3f} {r['total']:>10.3f} {r['kernel']:>10.3f} "
                        f"{r['throughput']:>12.4e} {r['throughput_total']:>12.4e} {r['iters_s']:>10.1f} "
-                       f"{r['speedup']:>7.2f} {r['efficiency']:>6.3f} {r['serial']:>7.3f} {r['copy_share']:>6.3f}")
+                       f"{r['serial']:>10.4f}")
     return "\n".join(out)
 
 
@@ -168,34 +204,29 @@ def plot(lines, dim, out_dir):
     plt.rcParams.update({"font.size": 11, "axes.labelsize": 12, "legend.fontsize": 10})
     x = sorted({r["m"] for ln in lines for r in ln["rows"]})
 
-    def fig(name, ylabel, key, log_y=False, y_top=None, ideal=False):
+    def fig(name, ylabel, key, log_y=False, y_top=None):
         f, ax = plt.subplots(figsize=(7.5, 4.6))
         ax.set_xscale("log", base=2)                # M grows by a factor of 4
         style(ax, "rollouts per iteration M  (blocks of 256 threads)", ylabel)
         ax.set_xticks(x)
         ax.set_xticklabels([f"{m:,}\n({(m + BLKDIM - 1) // BLKDIM})" for m in x])
         ax.minorticks_off()
-        if ideal:
-            ax.plot(x, [m / x[0] for m in x], "--", color=INK2, linewidth=1.2, label="ideal")
         for ln, color in zip(lines, COLORS):
             ax.plot([r["m"] for r in ln["rows"]], [r[key] for r in ln["rows"]], "-o",
                     color=color, linewidth=2.2, markersize=7, markeredgecolor=SURFACE,
                     markeredgewidth=1.5, label=ln["label"])
         if log_y:                               # values span several orders of magnitude
-            ax.set_yscale("log")
+            set_log_y(ax)
         else:
             ax.set_ylim(0, y_top)
-        ax.legend(frameon=False, loc="best")
+        legend_above(ax)
         save(f, out_dir, name, plt)
 
     fig("cuda_time", "wall-clock time T [s]", "time", log_y=True)
     fig("cuda_throughput", "throughput [rollouts/s]", "throughput", log_y=True)
     fig("cuda_throughput_total", "throughput incl. overhead [rollouts/s]", "throughput_total", log_y=True)
     fig("cuda_iterations", "tree iterations/s", "iters_s", log_y=True)
-    fig("cuda_speedup", "relative speedup S(M)", "speedup", log_y=True, ideal=True)
-    fig("cuda_efficiency", "relative efficiency E(M)", "efficiency")   # can exceed 1
-    fig("cuda_serial_share", "serial share of T", "serial", y_top=1.0)
-    fig("cuda_copy_share", "copy share of T", "copy_share", y_top=1.0)
+    fig("cuda_overhead", "overhead [s]", "overhead", log_y=True)
     if len(lines) > 1:
         summary(lines, dim, out_dir, plt, x[-2:])
 
@@ -226,23 +257,46 @@ def summary(lines, dim, out_dir, plt, ms):
                     markersize=7, markeredgecolor=SURFACE, markeredgewidth=1.5,
                     label=f"M = {m:,} ({(m + BLKDIM - 1) // BLKDIM} blocks)")
         if log_y:
-            ax.set_yscale("log")
+            set_log_y(ax)
         else:
             ax.set_ylim(0, y_top)
-        ax.legend(frameon=False, loc="best")
+        legend_above(ax)
         save(f, out_dir, f"cuda_by_{dim}_{name}", plt)
 
     fig("throughput", "throughput", "throughput [rollouts/s]", log_y=True)
     fig("iterations", "iters_s", "tree iterations/s", log_y=True)
-    fig("serial", "serial", "serial share of T", y_top=1.0)
-    fig("copy", "copy_share", "copy share of T", y_top=1.0)
+    fig("overhead", "overhead", "overhead [s]", log_y=True)
+
+
+LINE_HEAD = re.compile(r"^(.+?)  \(K = (\d+), board (\S+), rollouts/search ([\d,]+)\)")
+COLUMNS = ("m", "blocks", "iterations", "time", "spread", "overhead", "total", "kernel",
+           "throughput", "throughput_total", "iters_s", "serial")
+
+
+def replot(out_dir):
+    """Draw the plots again from out_dir/metrics.txt, without running anything."""
+    text = (out_dir / "metrics.txt").read_text().splitlines()
+    dim = text[0].split("one line per ")[1].strip()
+    lines = []
+    for s in text:
+        h = LINE_HEAD.match(s)
+        if h:
+            lines.append({"label": h[1], "k": int(h[2]), "board": h[3],
+                          "rollouts": int(h[4].replace(",", "")), "rows": []})
+            continue
+        cells = s.split()
+        if lines and len(cells) == len(COLUMNS) and cells[0].isdigit():
+            r = dict(zip(COLUMNS, map(float, cells)))
+            r["m"] = int(r["m"])
+            lines[-1]["rows"].append(r)
+    plot(lines, dim, out_dir)
 
 
 def main():
     ap = argparse.ArgumentParser(description="CUDA scaling",
                                  formatter_class=argparse.RawDescriptionHelpFormatter,
                                  epilog=__doc__)
-    ap.add_argument("exe", nargs="+", help="compiled program(s), e.g. ./cuda-mcts")
+    ap.add_argument("exe", nargs="*", help="compiled program(s), e.g. ./cuda-mcts")
     ap.add_argument("--K", type=int, nargs="+", default=[16], help="leaves per iteration")
     ap.add_argument("--M", type=int, nargs="+", default=[768, 3072, 12288, 49152, 196608],
                     help="rollouts per iteration")
@@ -251,7 +305,14 @@ def main():
     ap.add_argument("--cpus", type=int, nargs="+", default=[0, 1, 2, 3], help="CPU cores to run on")
     ap.add_argument("--out-dir", default=str(Path(__file__).parent / "results" / "cuda"),
                     help="where to save metrics.txt and the plots")
+    ap.add_argument("--replot", action="store_true",
+                    help="only draw the plots again from the metrics in --out-dir")
     args = ap.parse_args()
+    if args.replot:
+        replot(Path(args.out_dir))
+        return
+    if not args.exe:
+        ap.error("the following arguments are required: exe")
 
     # one line per value of the parameter that varies: board (executables) or K
     varying = [d for d, v in (("board", args.exe), ("K", args.K)) if len(v) > 1]
@@ -269,7 +330,7 @@ def main():
     out_dir.mkdir(parents=True, exist_ok=True)
 
     os.sched_setaffinity(0, args.cpus)          # inherited by the program
-    args.M.sort()                               # M_min first: reference of S(M), E(M)
+    args.M.sort()
 
     for exe in args.exe:                        # untimed warm-up, one per executable
         run(exe, args.K[0], max(args.M), max(args.M))
@@ -285,11 +346,7 @@ def main():
                       "throughput": r["rollouts"] / t if t else float("nan"),
                       "throughput_total": r["rollouts"] / r["total"] if r["total"] else float("nan"),
                       "iters_s": r["iterations"] / t if t else float("nan"),
-                      "serial": (r["selection"] + r["backprop"]) / t if t else float("nan"),
-                      "copy_share": r["copy"] / t if t else float("nan")})
-            ref = ln["rows"][0] if ln["rows"] else r    # smallest M of this line
-            r["speedup"] = r["throughput"] / ref["throughput"]
-            r["efficiency"] = r["speedup"] / (m / ref["m"])
+                      "serial": r["selection"] + r["backprop"]})
             print(f"board {r['board']:<6} K={k:<4} M={m:<7} T = {t:.3f} s  ({r['iterations']} iterations)")
             ln["rows"].append(r)
         ln["label"] = {"board": f"board {ln['board']}", "K": f"K = {k}"}[dim]
@@ -297,8 +354,9 @@ def main():
 
     text = (f"CUDA scaling: {', '.join(args.exe)}; one line per {dim}\n"
             f"throughput = rollouts / T; incl. overhead = rollouts / Total time; "
-            f"serial = (selection + backpropagation) / T; copy = copy time / T; blocks = ceil(M / {BLKDIM})\n"
-            f"S(M) = throughput(M) / throughput(M_min); E(M) = S(M) / (M / M_min); "
+            f"serial = selection + backpropagation time [s]; blocks = ceil(M / {BLKDIM})\n"
+            f"overhead = one-off setup (context, kernel loading, allocation) + copies of every iteration; "
+            f"total = time of the whole run\n"
             f"spread = (max T - min T) / median T over {args.repeat} runs; pinned to CPUs {args.cpus}\n"
             f"{report(lines)}\n")
     short = [(ln["label"], r["m"]) for ln in lines for r in ln["rows"] if r["time"] < MIN_TIME]

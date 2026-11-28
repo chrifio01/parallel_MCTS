@@ -1,0 +1,57 @@
+board 6x7    K=16   M=768     T = 6.925 s  (163840 iterations)
+board 6x7    K=16   M=3072    T = 1.733 s  (40960 iterations)
+board 6x7    K=16   M=12288   T = 0.468 s  (10240 iterations)
+board 6x7    K=16   M=49152   T = 0.276 s  (2560 iterations)
+board 6x7    K=16   M=196608  T = 0.276 s  (640 iterations)
+board 8x9    K=16   M=768     T = 21.827 s  (163840 iterations)
+board 8x9    K=16   M=3072    T = 5.718 s  (40960 iterations)
+board 8x9    K=16   M=12288   T = 1.683 s  (10240 iterations)
+board 8x9    K=16   M=49152   T = 1.262 s  (2560 iterations)
+board 8x9    K=16   M=196608  T = 1.194 s  (640 iterations)
+board 10x11  K=16   M=768     T = 47.353 s  (163840 iterations)
+board 10x11  K=16   M=3072    T = 12.124 s  (40960 iterations)
+board 10x11  K=16   M=12288   T = 5.421 s  (10240 iterations)
+board 10x11  K=16   M=49152   T = 4.692 s  (2560 iterations)
+board 10x11  K=16   M=196608  T = 4.997 s  (640 iterations)
+
+CUDA scaling: ./cuda-mcts, ./cuda-mcts-8x9, ./cuda-mcts-10x11; one line per board
+throughput = rollouts / T; incl. overhead = rollouts / Total time; serial = (selection + backpropagation) / T; copy = copy time / T; blocks = ceil(M / 256)
+S(M) = throughput(M) / throughput(M_min); E(M) = S(M) / (M / M_min); spread = (max T - min T) / median T over 5 runs; pinned to CPUs [0, 1, 2, 3]
+
+board 6x7  (K = 16, board 6x7, rollouts/search 25,165,824)
+      M blocks   iters     T [s]  spread  overhead [s]  total [s]  copy [s] kernel [s]   rollouts/s    incl. ovh    iters/s    S(M)   E(M)  serial   copy
+    768      3  163840     6.925   0.023         0.099      7.024     1.314      2.662   1.8170e+07   1.7914e+07    23659.2    1.00  1.000   0.403  0.190
+   3072     12   40960     1.733   0.009         0.104      1.837     0.323      0.762   7.2608e+07   6.8497e+07    23635.3    4.00  0.999   0.354  0.186
+  12288     48   10240     0.468   0.002         0.098      0.567     0.083      0.244   2.6887e+08   2.2192e+08    21880.3   14.80  0.925   0.295  0.177
+  49152    192    2560     0.276   0.004         0.098      0.374     0.022      0.226   4.5590e+08   3.3644e+08     9275.4   25.09  0.392   0.098  0.080
+ 196608    768     640     0.276   0.000         0.157      0.432     0.006      0.266   4.5590e+08   2.9127e+08     2318.8   25.09  0.098   0.014  0.022
+
+board 8x9  (K = 16, board 8x9, rollouts/search 25,165,824)
+      M blocks   iters     T [s]  spread  overhead [s]  total [s]  copy [s] kernel [s]   rollouts/s    incl. ovh    iters/s    S(M)   E(M)  serial   copy
+    768      3  163840    21.827   0.012         0.098     21.925     1.424     13.579   5.7648e+06   5.7391e+06     7506.3    1.00  1.000   0.298  0.065
+   3072     12   40960     5.718   0.012         0.121      5.839     0.356      3.766   2.2006e+07   2.1550e+07     7163.3    3.82  0.954   0.269  0.062
+  12288     48   10240     1.683   0.010         0.097      1.780     0.090      1.221   7.4765e+07   7.0691e+07     6084.4   12.97  0.811   0.217  0.053
+  49152    192    2560     1.262   0.001         0.099      1.361     0.022      1.174   9.9706e+07   9.2453e+07     2028.5   17.30  0.270   0.051  0.017
+ 196608    768     640     1.194   0.001         0.108      1.302     0.006      1.177   1.0538e+08   9.6643e+07      536.0   18.28  0.071   0.008  0.005
+
+board 10x11  (K = 16, board 10x11, rollouts/search 25,165,824)
+      M blocks   iters     T [s]  spread  overhead [s]  total [s]  copy [s] kernel [s]   rollouts/s    incl. ovh    iters/s    S(M)   E(M)  serial   copy
+    768      3  163840    47.353   0.005         0.101     47.453     1.631     37.964   2.6573e+06   2.6517e+06     3460.0    1.00  1.000   0.158  0.034
+   3072     12   40960    12.124   0.009         0.112     12.236     0.384     10.035   1.0379e+07   1.0284e+07     3378.4    3.91  0.976   0.136  0.032
+  12288     48   10240     5.421   0.003         0.098      5.519     0.088      5.048   2.3211e+07   2.2799e+07     1889.0    8.74  0.546   0.051  0.016
+  49152    192    2560     4.692   0.000         0.096      4.788     0.023      4.605   2.6818e+07   2.6280e+07      545.6   10.09  0.158   0.013  0.005
+ 196608    768     640     4.997   0.000         0.098      5.095     0.007      4.980   2.5181e+07   2.4697e+07      128.1    9.48  0.037   0.002  0.001
+
+metrics: results/cuda-board/metrics.txt
+plot: results/cuda-board/cuda_time.png
+plot: results/cuda-board/cuda_throughput.png
+plot: results/cuda-board/cuda_throughput_total.png
+plot: results/cuda-board/cuda_iterations.png
+plot: results/cuda-board/cuda_speedup.png
+plot: results/cuda-board/cuda_efficiency.png
+plot: results/cuda-board/cuda_serial_share.png
+plot: results/cuda-board/cuda_copy_share.png
+plot: results/cuda-board/cuda_by_board_throughput.png
+plot: results/cuda-board/cuda_by_board_iterations.png
+plot: results/cuda-board/cuda_by_board_serial.png
+plot: results/cuda-board/cuda_by_board_copy.png

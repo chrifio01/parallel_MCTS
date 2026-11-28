@@ -43,12 +43,12 @@
  * Output: "Elapsed time" is the wall-clock time of the searches
  * from N_POSITIONS fixed positions (after one untimed warm-up search),
  * comparable with omp-mcts; it includes the host<->device copies of
- * every iteration, which belong to the algorithm. "Simulation time" is
- * split into "Copy time" (host<->device copies of every iteration) and
- * "Kernel time" (launch and rollouts). "Overhead time" is everything
- * the GPU needs besides the searches (context creation, kernel loading,
- * device memory allocation), measured as a whole; "Total time" is the
- * sum of "Elapsed time" and "Overhead time".
+ * every iteration. "Kernel time" is the time of the kernels (launch and
+ * rollouts). "Overhead time" is everything the GPU version needs besides
+ * the work of the algorithm, none of which exists in the OpenMP version:
+ * the one-off setup of the GPU (context creation, kernel loading, device
+ * memory allocation) plus the host<->device copies of every iteration.
+ * "Total time" is the time of the whole run, searches and setup.
  *
  ****************************************************************************/
 
@@ -126,7 +126,7 @@ long total_rollouts;
 long total_iterations;
 uint64_t n_batches;                 // Iterations so far: selects the rollout streams
 
-/* Buffers allocated once (overhead) and reused at every iteration. */
+/* Buffers allocated once (setup) and reused at every iteration. */
 GameState *h_states, *d_states;     // [K] states of the selected leaves
 int *h_results, *d_results;         // [3K] score, X wins, O wins of every leaf
 
@@ -548,7 +548,7 @@ GameState randomPosition(int plies) {
 
 /* Search N_POSITIONS fixed positions with `budget` rollouts each, after
    one untimed warm-up search (same as omp-mcts.c). */
-void benchmark(const Engine* e, long budget, double overhead) {
+void benchmark(const Engine* e, long budget, double setup) {
     GameState positions[N_POSITIONS];
     positions[0] = createInitialState();
     for (int p = 1; p < N_POSITIONS; p++)
@@ -569,11 +569,10 @@ void benchmark(const Engine* e, long budget, double overhead) {
 
     printf("\nMain loop completed\n");
     printf("Elapsed time %.3f\n", elapsed);             /* searches only, comparable with OpenMP */
-    printf("Overhead time %.3f\n", overhead);
-    printf("Total time %.3f\n", elapsed + overhead);
+    printf("Overhead time %.3f\n", setup + time_copy);  /* setup + copies */
+    printf("Total time %.3f\n", elapsed + setup);       /* the whole run */
     printf("Selection time %.3f\n", time_selection);
     printf("Simulation time %.3f\n", time_copy + time_kernel);
-    printf("Copy time %.3f\n", time_copy);
     printf("Kernel time %.3f\n", time_kernel);
     printf("Backpropagation time %.3f\n", time_backprop);
     printf("Rollouts %ld\n", total_rollouts);
@@ -636,23 +635,22 @@ int main(int argc, char* argv[]) {
         printf("Rollouts/search.. %ld\n\n", budget);
     }
 
-    /* Overhead: everything the GPU needs besides the searches, i.e.
-       context creation and kernel loading (at the first CUDA call) and
-       the allocation of the buffers. None of it exists in the OpenMP
-       version. Kernels are loaded eagerly, at context creation, so that
+    /* Setup: the one-off part of the overhead, i.e. context creation
+       and kernel loading (at the first CUDA call) and the allocation of
+       the buffers. None of it exists in the OpenMP version. Kernels are loaded eagerly, at context creation, so that
        the searches do not pay for it at the first launch. */
     setenv("CUDA_MODULE_LOADING", "EAGER", 0);
-    const double tovh = hpc_gettime();
+    const double tsetup = hpc_gettime();
     cudaSafeCall( cudaMalloc((void**)&d_states, e.n_leaves * sizeof(*d_states)) );
     cudaSafeCall( cudaMalloc((void**)&d_results, 3 * e.n_leaves * sizeof(*d_results)) );
     h_states = (GameState*)safe_malloc(e.n_leaves * sizeof(*h_states));
     h_results = (int*)safe_malloc(3 * e.n_leaves * sizeof(*h_results));
-    const double overhead = hpc_gettime() - tovh;
+    const double setup = hpc_gettime() - tsetup;
 
     if (play)
         serve(&e, budget / 1000.0);
     else
-        benchmark(&e, budget, overhead);
+        benchmark(&e, budget, setup);
 
     cudaFree(d_states);
     cudaFree(d_results);

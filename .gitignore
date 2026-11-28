@@ -1,0 +1,14 @@
+# Compiled programs
+/mcts-serial
+/omp-mcts
+/omp-mcts-*
+/cuda-mcts
+/cuda-mcts-*
+*.o
+
+# Python
+__pycache__/
+*.pyc
+
+# Personal notes
+notes.txt
